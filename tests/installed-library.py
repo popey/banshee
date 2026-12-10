@@ -46,14 +46,21 @@ def wait_for(predicate, message, seconds=40):
     raise AssertionError(message)
 
 
-def capture(window, name):
+def window_image(window):
     info = call('xwininfo', '-id', window)
     keys = ('Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height')
     x, y, w, h = [int(re.search(re.escape(k)+r':\s*(-?\d+)', info).group(1)) for k in keys]
-    image = ImageGrab.grab(bbox=(x, y, x+w, y+h), xdisplay=os.environ['DISPLAY'])
+    return ImageGrab.grab(bbox=(x, y, x+w, y+h), xdisplay=os.environ['DISPLAY'])
+
+
+def rendered(image):
+    return image.width >= 600 and image.height >= 400 and max(ImageStat.Stat(image.convert('RGB')).stddev) > 10
+
+
+def capture(window, name):
+    image = window_image(window)
     image.save(OUTPUT/name)
-    assert w >= 600 and h >= 400
-    assert max(ImageStat.Stat(image.convert('RGB')).stddev) > 10, 'Blank player'
+    assert rendered(image), 'Blank or undersized player'
 
 
 def diagnostics(name):
@@ -74,19 +81,22 @@ def start(env, log, attempt):
             assert attempt == 1, 'First-run welcome appeared after reopening'
             xdo('windowactivate', '--sync', welcome[-1])
             xdo('key', 'Escape')  # Cancel/Not now: never import a suggested real directory.
+            return None
         main = windows('Banshee Media Player$')
         return main[-1] if main else None
     try:
         window = wait_for(ready, 'Player window did not appear', seconds=60)
+        xdo('windowactivate', '--sync', window)
+        xdo('windowsize', window, '1100', '800')
+        xdo('windowmove', window, '30', '30')
+        # GTK maps the main window before service startup and the welcome dialog.
+        # Keep handling that owned first-run dialog while waiting for actual paint.
+        wait_for(lambda: ready() and rendered(window_image(window)), 'Player content stayed blank', seconds=60)
+        return process, window
     except BaseException:
         diagnostics('launch-failed')
         stop(process)
         raise
-    xdo('windowactivate', '--sync', window)
-    xdo('windowsize', window, '1100', '800')
-    xdo('windowmove', window, '30', '30')
-    time.sleep(3)
-    return process, window
 
 
 def library(tone, playlist):
