@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Check the strict installed player using only a disposable library and tone."""
 import array
+from contextlib import closing
 import hashlib
 import json
 import math
@@ -106,7 +107,7 @@ def library(tone, playlist):
     if not DB.exists():
         return None
     try:
-        with sqlite3.connect(DB.as_uri()+'?mode=ro', uri=True, timeout=1) as connection:
+        with closing(sqlite3.connect(DB.as_uri()+'?mode=ro', uri=True, timeout=1)) as connection:
             tracks = connection.execute('SELECT TrackID, Uri, Title FROM CoreTracks').fetchall()
             lists = connection.execute('SELECT PlaylistID, Name FROM CorePlaylists WHERE Name=?', (playlist,)).fetchall()
             if len(tracks) != 1 or len(lists) != 1:
@@ -164,18 +165,23 @@ def main():
                 xdo('key', 'ctrl+l')
                 xdo('type', '--clearmodifiers', '--delay', '10', str(playlist))
                 xdo('key', 'Return')
-                snapshot = wait_for(lambda: library(tone, playlist.stem), 'Owned track and playlist were not imported', 60)
-                result['library'] = snapshot
-                result['checks'].append('GUI playlist import creates exactly the owned track and playlist entry')
-                xdo('windowactivate', '--sync', window)
-                capture(window, 'imported-library.png')
-                call('snap', 'run', 'banshee', '--play', env=env)
                 wait_for(lambda: bus.name_has_owner('org.mpris.MediaPlayer2.banshee'), 'MPRIS service not available')
                 obj = bus.get_object('org.mpris.MediaPlayer2.banshee', '/org/mpris/MediaPlayer2')
                 props = dbus.Interface(obj, 'org.freedesktop.DBus.Properties')
-                wait_for(lambda: str(props.Get(PLAYER, 'PlaybackStatus')) == 'Playing', 'Imported track did not start')
-                metadata = props.Get(PLAYER, 'Metadata')
-                assert Path(unquote(urlparse(str(metadata['xesam:url'])).path)) == tone, 'Unexpected playback source'
+                player = dbus.Interface(obj, PLAYER)
+                # Poll the application's public interface, not its SQLite file.
+                # Even a read-only SQLite probe can lock out the import writer.
+                def playing_owned_track():
+                    player.Play()
+                    metadata = props.Get(PLAYER, 'Metadata')
+                    uri = str(metadata.get('xesam:url', ''))
+                    if not uri:
+                        return False
+                    assert Path(unquote(urlparse(uri).path)) == tone, 'Unexpected playback source'
+                    return str(props.Get(PLAYER, 'PlaybackStatus')) == 'Playing'
+                wait_for(playing_owned_track, 'Imported track did not start', 60)
+                xdo('windowactivate', '--sync', window)
+                capture(window, 'imported-library.png')
                 audio = (OUTPUT/'playback.s16le').open('wb')
                 recorder = subprocess.Popen(['parec', '--device='+sink+'.monitor', '--format=s16le', '--rate=44100', '--channels=1'], stdout=audio)
                 with (OUTPUT/'mpris.log').open('w') as probe_log:
@@ -189,17 +195,21 @@ def main():
                 xdo('windowactivate', '--sync', window)
                 xdo('key', '--clearmodifiers', 'ctrl+q')
                 assert process.wait(timeout=20) == 0, 'Unclean first quit'
+            snapshot = library(tone, playlist.stem)
+            assert snapshot, 'Owned track and playlist were not saved after clean quit'
+            result['library'] = snapshot
+            result['checks'].append('GUI playlist import saves exactly the owned track and playlist entry')
             with (OUTPUT/'launch-2.log').open('w') as log:
                 process, window = start(env, log, 2)
-                reopened = wait_for(lambda: library(tone, playlist.stem), 'Library did not survive reopening')
-                assert reopened == snapshot, (reopened, snapshot)
                 capture(window, 'reopened-library.png')
                 xdo('key', '--clearmodifiers', 'ctrl+q')
                 assert process.wait(timeout=20) == 0, 'Unclean second quit'
+            reopened = library(tone, playlist.stem)
+            assert reopened == snapshot, (reopened, snapshot)
             assert hashlib.sha256(tone.read_bytes()).hexdigest() == tone_hash
             result['checks'].append('track and playlist persist after clean quit/reopen; owned source audio unchanged')
             result['tone_sha256'] = tone_hash
-            with sqlite3.connect(DB.as_uri()+'?mode=ro', uri=True) as source, sqlite3.connect(OUTPUT/'library.db') as backup:
+            with closing(sqlite3.connect(DB.as_uri()+'?mode=ro', uri=True)) as source, closing(sqlite3.connect(OUTPUT/'library.db')) as backup:
                 source.backup(backup)
             shutil.copy2(playlist, OUTPUT/'fixture.m3u')
             result['passed'] = True
@@ -207,6 +217,10 @@ def main():
         if not result['passed']:
             diagnostics('failure')
         stop(process)
+        if not result['passed'] and DB.exists():
+            # Preserve durable diagnostic state after the writer has stopped.
+            with closing(sqlite3.connect(DB.as_uri()+'?mode=ro', uri=True)) as source, closing(sqlite3.connect(OUTPUT/'failed-library.db')) as backup:
+                source.backup(backup)
         stop(recorder)
         if audio:
             audio.close()
