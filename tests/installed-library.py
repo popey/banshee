@@ -74,16 +74,19 @@ def diagnostics(name):
 
 def start(env, log, attempt):
     process = subprocess.Popen(['snap', 'run', 'banshee'], env=env, stdout=log, stderr=subprocess.STDOUT)
+    welcome_seen = False
     def ready():
+        nonlocal welcome_seen
         assert process.poll() is None, f'Player exited {process.returncode}'
         welcome = windows('^Add your music$')
         if welcome:
             assert attempt == 1, 'First-run welcome appeared after reopening'
+            welcome_seen = True
             xdo('windowactivate', '--sync', welcome[-1])
             xdo('key', 'Escape')  # Cancel/Not now: never import a suggested real directory.
             return None
         main = windows('Banshee Media Player$')
-        return main[-1] if main else None
+        return main[-1] if main and (attempt == 2 or welcome_seen) else None
     try:
         window = wait_for(ready, 'Player window did not appear', seconds=60)
         xdo('windowactivate', '--sync', window)
