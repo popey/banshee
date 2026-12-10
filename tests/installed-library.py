@@ -56,6 +56,15 @@ def capture(window, name):
     assert max(ImageStat.Stat(image.convert('RGB')).stddev) > 10, 'Blank player'
 
 
+def diagnostics(name):
+    # Retain visible state even when a selector/assertion fails before capture.
+    try:
+        (OUTPUT/(name+'.windows.txt')).write_text(call('xwininfo', '-root', '-tree'))
+        ImageGrab.grab(xdisplay=os.environ['DISPLAY']).save(OUTPUT/(name+'.png'))
+    except Exception as error:
+        (OUTPUT/(name+'.diagnostic-error.txt')).write_text(str(error))
+
+
 def start(env, log, attempt):
     process = subprocess.Popen(['snap', 'run', 'banshee'], env=env, stdout=log, stderr=subprocess.STDOUT)
     def ready():
@@ -65,9 +74,14 @@ def start(env, log, attempt):
             assert attempt == 1, 'First-run welcome appeared after reopening'
             xdo('windowactivate', '--sync', welcome[-1])
             xdo('key', 'Escape')  # Cancel/Not now: never import a suggested real directory.
-        main = windows('Banshee$')
+        main = windows('Banshee Media Player$')
         return main[-1] if main else None
-    window = wait_for(ready, 'Player window did not appear', seconds=60)
+    try:
+        window = wait_for(ready, 'Player window did not appear', seconds=60)
+    except BaseException:
+        diagnostics('launch-failed')
+        stop(process)
+        raise
     xdo('windowactivate', '--sync', window)
     xdo('windowsize', window, '1100', '800')
     xdo('windowmove', window, '30', '30')
@@ -177,6 +191,8 @@ def main():
             shutil.copy2(playlist, OUTPUT/'fixture.m3u')
             result['passed'] = True
     finally:
+        if not result['passed']:
+            diagnostics('failure')
         stop(process)
         stop(recorder)
         if audio:
