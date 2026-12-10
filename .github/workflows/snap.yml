@@ -33,6 +33,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-yaml
           sudo -E bash tools/review-snap.sh banshee_2.6.2_amd64.snap
+      - name: Install strict snap and desktop test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox xdotool x11-utils python3-pil python3-dbus python3-gi dbus-user-session pulseaudio pulseaudio-utils
+          sudo snap install --dangerous banshee_2.6.2_amd64.snap
+          sudo snap disconnect banshee:network
+          snap connections banshee
+      - name: Test installed library, playlists and playback
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          test -S "$XDG_RUNTIME_DIR/bus"
+          systemctl --user start dbus.service
+          pulseaudio --start --exit-idle-time=-1
+          export BANSHEE_DISPOSABLE_TEST=1
+          mkdir -p test-results
+          xvfb-run -a -s '-screen 0 1280x1000x24 -ac' sh -eu -c '
+            openbox > test-results/window-manager.log 2>&1 &
+            wm=$!
+            trap "kill $wm || true" EXIT
+            /usr/bin/python3 tests/installed-library.py
+          '
       - name: Save snap and validation evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -46,3 +68,4 @@ jobs:
             /tmp/banshee-snap.sha256
             /tmp/banshee-store-declaration.assert
             /tmp/banshee-review-slots.json
+            test-results/
